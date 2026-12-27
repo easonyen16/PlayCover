@@ -41,8 +41,8 @@ jobs:
         run: |
           set -euo pipefail
           MV=$(grep -m1 "MARKETING_VERSION" PlayCover.xcodeproj/project.pbxproj | grep -oE '[0-9][0-9.]*')
-          STAMP=$(TZ=Asia/Taipei date +%Y%m%d-%H%M)
-          HUMAN=$(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M')
+          STAMP=$(date -u +%Y%m%d-%H%M)
+          HUMAN=$(date -u '+%Y-%m-%d %H:%M UTC')
           echo "version=$MV"                       >> "$GITHUB_OUTPUT"
           echo "tag=build-${MV}-${STAMP}"          >> "$GITHUB_OUTPUT"
           echo "name=PlayCover ${MV} (${HUMAN} build)" >> "$GITHUB_OUTPUT"
@@ -161,7 +161,7 @@ jobs:
         run: |
           set -euo pipefail
           # The new tag does not exist yet, so the latest build-* tag is the previous build
-          PREV=$(git tag --list 'build-*' --sort=v:refname | tail -1)
+          PREV=$(git tag --list 'build-*' --sort=creatordate | tail -1)
           echo "tag=$TAG previous=${PREV:-(none)}"
 
           ARGS=(-f tag_name="$TAG" -f target_commitish="$GITHUB_SHA")
