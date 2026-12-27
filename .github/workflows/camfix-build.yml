@@ -1,0 +1,153 @@
+name: Build signed camfix release
+
+on:
+  workflow_dispatch:
+    inputs:
+      playtools_ref:
+        description: "PlayTools fork branch/tag to build"
+        default: "master"
+      release_tag:
+        description: "Release tag to create (e.g. v4.0.0-camfix.1)"
+        required: true
+      prerelease:
+        description: "Mark the GitHub release as pre-release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    env:
+      PLAYTOOLS_REPO: easonyen16/PlayTools
+      DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
+    steps:
+      - name: Checkout PlayCover
+        uses: actions/checkout@v4
+
+      - name: Checkout PlayTools
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PLAYTOOLS_REPO }}
+          ref: ${{ inputs.playtools_ref }}
+          path: PlayToolsSrc
+
+      - name: Build PlayTools.xcframework (Carthage replacement)
+        run: |
+          set -euo pipefail
+          cd PlayToolsSrc
+          xcodebuild -project PlayTools.xcodeproj -scheme PlayTools \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO FASTLANE=1 build
+          FW="$PWD/build/Build/Products/Release-iphoneos/PlayTools.framework"
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p Carthage/Build
+          rm -rf Carthage/Build/PlayTools.xcframework
+          xcodebuild -create-xcframework -allow-internal-distribution \
+            -framework "$FW" -output Carthage/Build/PlayTools.xcframework
+
+      - name: Archive PlayCover (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild -project PlayCover.xcodeproj -scheme PlayCover \
+            -configuration Release -destination 'generic/platform=macOS' \
+            -derivedDataPath dd -archivePath dd/PlayCover.xcarchive \
+            CODE_SIGNING_ALLOWED=NO FASTLANE=1 archive
+
+      - name: Import Developer ID certificate
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PW: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KC="$RUNNER_TEMP/ci.keychain-db"
+          KCPW="$(openssl rand -hex 16)"
+          echo "$P12" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PW" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          ID=$(security find-identity -v -p codesigning "$KC" | grep -oE '"Developer ID Application[^"]*"' | tr -d '"' | head -1)
+          echo "SIGN_ID=$ID" >> "$GITHUB_ENV"
+
+      - name: Sign app
+        run: |
+          set -euo pipefail
+          APP="dd/PlayCover.xcarchive/Products/Applications/PlayCover.app"
+          ENT="PlayCover/PlayCoverRelease.entitlements"
+          find "$APP/Contents/Frameworks" -name '*.dylib' -exec codesign -f -o runtime --timestamp -s "$SIGN_ID" {} \;
+          for x in \
+            "Sparkle.framework/Versions/B/Autoupdate" \
+            "Sparkle.framework/Versions/B/Updater.app" \
+            "Sparkle.framework/Versions/B/XPCServices/Downloader.xpc" \
+            "Sparkle.framework/Versions/B/XPCServices/Installer.xpc" \
+            "Sparkle.framework" ; do
+            codesign -f -o runtime --timestamp -s "$SIGN_ID" "$APP/Contents/Frameworks/$x"
+          done
+          codesign -f -o runtime --timestamp -s "$SIGN_ID" "$APP/Contents/Frameworks/PlayTools.framework/Versions/A/PlugIns/AKInterface.bundle"
+          codesign -f -o runtime --timestamp -s "$SIGN_ID" "$APP/Contents/Frameworks/PlayTools.framework"
+          codesign -f -o runtime --timestamp --entitlements "$ENT" -s "$SIGN_ID" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Notarize and staple app
+        env:
+          P8: ${{ secrets.NOTARY_API_KEY_P8 }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          APP="dd/PlayCover.xcarchive/Products/Applications/PlayCover.app"
+          echo "$P8" | base64 -d > "$RUNNER_TEMP/key.p8"
+          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/app.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/app.zip" \
+            --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER" \
+            --wait --timeout 30m
+          rm -f "$RUNNER_TEMP/key.p8"
+          xcrun stapler staple "$APP"
+
+      - name: Build DMG
+        run: |
+          set -euo pipefail
+          APP="dd/PlayCover.xcarchive/Products/Applications/PlayCover.app"
+          rm -rf dmgroot out; mkdir -p dmgroot out
+          cp -R "$APP" dmgroot/
+          ln -s /Applications dmgroot/Applications
+          hdiutil create -volname "PlayCover" -srcfolder dmgroot -ov -format UDZO "out/PlayCover_${{ inputs.release_tag }}.dmg"
+          codesign -f --timestamp -s "$SIGN_ID" "out/PlayCover_${{ inputs.release_tag }}.dmg"
+
+      - name: Notarize and staple DMG
+        env:
+          P8: ${{ secrets.NOTARY_API_KEY_P8 }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          DMG="out/PlayCover_${{ inputs.release_tag }}.dmg"
+          echo "$P8" | base64 -d > "$RUNNER_TEMP/key.p8"
+          xcrun notarytool submit "$DMG" \
+            --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER" \
+            --wait --timeout 30m
+          rm -f "$RUNNER_TEMP/key.p8"
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+
+      - name: Clean up keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/ci.keychain-db" 2>/dev/null || true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: PlayCover ${{ inputs.release_tag }}
+          prerelease: ${{ inputs.prerelease }}
+          body: |
+            PlayCover 自訂建置（相機閃退 + 聊天室點擊閃退修正）。
+            以 Developer ID 簽名並經 Apple 公證，下載後可直接開啟。
+            僅支援 Apple Silicon（arm64）。
+          files: out/PlayCover_${{ inputs.release_tag }}.dmg
