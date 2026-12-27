@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: read # commits/{sha}/pulls
 
 concurrency:
   group: build-${{ github.ref }}
@@ -25,6 +26,8 @@ jobs:
     steps:
       - name: Checkout PlayCover
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # release notes need the history since the last build tag
 
       - name: Checkout PlayTools
         uses: actions/checkout@v4
@@ -151,9 +154,38 @@ jobs:
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/ci.keychain-db" 2>/dev/null || true
 
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The new tag does not exist yet, so the latest build-* tag is the previous build
+          PREV=$(git tag --list 'build-*' --sort=v:refname | tail -1)
+          echo "tag=$TAG previous=${PREV:-(none)}"
+
+          ARGS=(-f tag_name="$TAG" -f target_commitish="$GITHUB_SHA")
+          if [ -n "$PREV" ]; then ARGS+=(-f previous_tag_name="$PREV"); fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${ARGS[@]}" --jq .body > "$RUNNER_TEMP/generated.md"
+
+          # generate-notes lists only this fork's PRs: add the commits that none of them merged
+          RANGE="$GITHUB_SHA"
+          if [ -n "$PREV" ]; then RANGE="$PREV..$GITHUB_SHA"; fi
+          : > "$RUNNER_TEMP/direct.tsv"
+          for SHA in $(git log --first-parent --no-merges --format=%H "$RANGE"); do
+            MERGED_BY_PR=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq "[.[] | select(.merge_commit_sha == \"$SHA\" and .base.repo.full_name == \"$GITHUB_REPOSITORY\")] | length")
+            if [ "$MERGED_BY_PR" != "0" ]; then continue; fi
+            LOGIN=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA" --jq '.author.login // ""')
+            printf '%s\t%s\t%s\n' "$SHA" "$LOGIN" "$(git log -1 --format=%s "$SHA")" >> "$RUNNER_TEMP/direct.tsv"
+          done
+
+          python3 .github/scripts/release_notes.py "$RUNNER_TEMP/direct.tsv" < "$RUNNER_TEMP/generated.md" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ${{ steps.ver.outputs.name }}
+          body_path: ${{ runner.temp }}/notes.md
           files: out/${{ steps.ver.outputs.dmg }}
