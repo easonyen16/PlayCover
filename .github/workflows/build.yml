@@ -156,11 +156,4 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ${{ steps.ver.outputs.name }}
-          body: |
-            PlayCover 自訂建置（相機閃退 + 聊天室點擊閃退修正）。
-            以 Developer ID 簽名並經 Apple 公證，下載後可直接開啟。
-            僅支援 Apple Silicon（arm64）。
-
-            - 版本：${{ steps.ver.outputs.version }}
-            - PlayTools：${{ env.PLAYTOOLS_REPO }}@${{ inputs.playtools_ref || 'master' }}
           files: out/${{ steps.ver.outputs.dmg }}
