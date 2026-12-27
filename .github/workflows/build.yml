@@ -9,10 +9,6 @@ on:
       playtools_ref:
         description: "PlayTools fork branch/tag to build"
         default: "master"
-      prerelease:
-        description: "Mark the GitHub release as pre-release"
-        type: boolean
-        default: true
 
 permissions:
   contents: write
@@ -160,7 +156,6 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ${{ steps.ver.outputs.name }}
-          prerelease: ${{ inputs.prerelease || true }}
           body: |
             PlayCover 自訂建置（相機閃退 + 聊天室點擊閃退修正）。
             以 Developer ID 簽名並經 Apple 公證，下載後可直接開啟。
