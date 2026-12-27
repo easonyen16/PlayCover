@@ -1,4 +1,4 @@
-name: Build signed camfix release
+name: Build signed release
 
 on:
   workflow_dispatch:
@@ -6,9 +6,6 @@ on:
       playtools_ref:
         description: "PlayTools fork branch/tag to build"
         default: "master"
-      release_tag:
-        description: "Release tag to create (e.g. v4.0.0-camfix.1)"
-        required: true
       prerelease:
         description: "Mark the GitHub release as pre-release"
         type: boolean
@@ -33,6 +30,18 @@ jobs:
           repository: ${{ env.PLAYTOOLS_REPO }}
           ref: ${{ inputs.playtools_ref }}
           path: PlayToolsSrc
+
+      - name: Derive version and tag
+        id: ver
+        run: |
+          set -euo pipefail
+          MV=$(grep -m1 "MARKETING_VERSION" PlayCover.xcodeproj/project.pbxproj | grep -oE '[0-9][0-9.]*')
+          STAMP=$(TZ=Asia/Taipei date +%Y%m%d-%H%M)
+          HUMAN=$(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M')
+          echo "version=$MV"                       >> "$GITHUB_OUTPUT"
+          echo "tag=build-${MV}-${STAMP}"          >> "$GITHUB_OUTPUT"
+          echo "name=PlayCover ${MV} (${HUMAN} build)" >> "$GITHUB_OUTPUT"
+          echo "dmg=PlayCover_${MV}_${STAMP}.dmg"   >> "$GITHUB_OUTPUT"
 
       - name: Build PlayTools.xcframework (Carthage replacement)
         run: |
@@ -117,8 +126,8 @@ jobs:
           rm -rf dmgroot out; mkdir -p dmgroot out
           cp -R "$APP" dmgroot/
           ln -s /Applications dmgroot/Applications
-          hdiutil create -volname "PlayCover" -srcfolder dmgroot -ov -format UDZO "out/PlayCover_${{ inputs.release_tag }}.dmg"
-          codesign -f --timestamp -s "$SIGN_ID" "out/PlayCover_${{ inputs.release_tag }}.dmg"
+          hdiutil create -volname "PlayCover" -srcfolder dmgroot -ov -format UDZO "out/${{ steps.ver.outputs.dmg }}"
+          codesign -f --timestamp -s "$SIGN_ID" "out/${{ steps.ver.outputs.dmg }}"
 
       - name: Notarize and staple DMG
         env:
@@ -127,7 +136,7 @@ jobs:
           ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
-          DMG="out/PlayCover_${{ inputs.release_tag }}.dmg"
+          DMG="out/${{ steps.ver.outputs.dmg }}"
           echo "$P8" | base64 -d > "$RUNNER_TEMP/key.p8"
           xcrun notarytool submit "$DMG" \
             --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER" \
@@ -143,11 +152,14 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag }}
-          name: PlayCover ${{ inputs.release_tag }}
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.name }}
           prerelease: ${{ inputs.prerelease }}
           body: |
             PlayCover 自訂建置（相機閃退 + 聊天室點擊閃退修正）。
             以 Developer ID 簽名並經 Apple 公證，下載後可直接開啟。
             僅支援 Apple Silicon（arm64）。
-          files: out/PlayCover_${{ inputs.release_tag }}.dmg
+
+            - 版本：${{ steps.ver.outputs.version }}
+            - PlayTools：${{ env.PLAYTOOLS_REPO }}@${{ inputs.playtools_ref }}
+          files: out/${{ steps.ver.outputs.dmg }}
